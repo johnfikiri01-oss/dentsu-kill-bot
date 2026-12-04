@@ -72,6 +72,17 @@
         <li>Saisir le code ci-dessus</li>
       </ol>
       <button id="retry" class="ghost" type="button">Relancer le pairing</button>
+
+      <div id="sessionBox" style="display:none;margin-top:18px;border-top:1px solid #2c3b33;padding-top:14px">
+        <p style="margin:0 0 6px;font-size:13px;color:#9fb2a6">
+          Session enregistrée : copie cette valeur dans la variable <code>SESSION</code>
+          sur Render (Environment). Tu ne ressaisiras plus de code après un redéploiement.
+        </p>
+        <textarea id="sessionVal" readonly rows="4"
+          style="width:100%;font-size:11px;background:#0d1512;color:#cfe3d6;border:1px solid #2c3b33;border-radius:8px;padding:8px;word-break:break-all"></textarea>
+        <button id="copySession" class="copy" type="button">Copier la session</button>
+        <div class="status" id="sessionStatus"></div>
+      </div>
     </div>
   </main>
 <script>
@@ -152,6 +163,7 @@
       if (d.connected) {
         setStatus('✅ Appareil connecté. Le bot est en ligne.', 'ok');
         stopPolling();
+        loadSession();
         return;
       }
       if (d.error) {
@@ -216,6 +228,38 @@
   retryBtn.addEventListener('click', () => {
     if (currentNumber) requestPairing(currentNumber);
   });
+
+  // Le secret de pairing, s'il est configure, est lu dans l'URL (?secret=...).
+  const SECRET = new URLSearchParams(location.search).get('secret') || '';
+  const withSecret = (url) => SECRET ? url + (url.includes('?') ? '&' : '?') + 'secret=' + encodeURIComponent(SECRET) : url;
+
+  async function loadSession() {
+    const box = document.getElementById('sessionBox');
+    const val = document.getElementById('sessionVal');
+    const st = document.getElementById('sessionStatus');
+    if (!currentNumber) return;
+    try {
+      const r = await fetch(withSecret('/api/session?number=' + encodeURIComponent(currentNumber)), { cache: 'no-store' });
+      if (!r.ok) return;
+      const d = await r.json();
+      if (!d.session) return;
+      val.value = d.session;
+      box.style.display = 'block';
+      st.textContent = 'Session prête : garde cette valeur en lieu sûr.';
+    } catch { /* silencieux : la session reste visible apres connexion */ }
+  }
+
+  document.getElementById('copySession').addEventListener('click', async () => {
+    const val = document.getElementById('sessionVal');
+    const st = document.getElementById('sessionStatus');
+    try {
+      await navigator.clipboard.writeText(val.value);
+      st.textContent = '✅ Session copiée. Colle-la dans SESSION sur Render.';
+    } catch {
+      val.select();
+      st.textContent = 'Sélectionne le texte et copie-le manuellement.';
+    }
+  });
 </script>
 </body>
-</html>
+</htm
