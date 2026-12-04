@@ -29,6 +29,7 @@ const state = {
   code: null,
   number: null,
   connected: false,
+  botReady: false,
   error: null,
   startedAt: new Date().toISOString(),
 };
@@ -70,17 +71,38 @@ async function startBot(number) {
   botStarted = true;
   state.number = number;
   state.error = null;
+  state.connected = false;
 
   try {
     const startpairing = require(path.join(ROOT, 'pair.js'));
+    // `startpairing` se résout dès que le socket est créé : ce n'est PAS une
+    // connexion. La vraie connexion est détectée plus bas (voir connectionWatch).
     await startpairing(number);
-    state.connected = true;
-    console.log('[web] bot démarré pour', number);
+    state.botReady = true;
+    console.log('[web] socket ouvert pour', number, '- en attente du code');
   } catch (err) {
     botStarted = false;
     state.error = err?.message || String(err);
     console.log('[web] échec du démarrage du bot :', state.error);
   }
+}
+
+/**
+ * Détecte la vraie connexion WhatsApp en lisant `creds.json`.
+ * On ne se fie pas au retour de `startpairing`, qui ne signifie rien de tel.
+ */
+function watchCreds() {
+  if (!state.number) return;
+  const credsPath = path.join(ROOT, 'richstore', 'pairing', state.number, 'creds.json');
+  fs.watchFile(credsPath, { interval: 1000 }, () => {
+    try {
+      const creds = JSON.parse(fs.readFileSync(credsPath, 'utf8'));
+      if (creds?.me?.id && !state.connected) {
+        state.connected = true;
+        console.log('[web] WhatsApp connecté pour', state.number);
+      }
+    } catch { /* fichier en cours d'écriture */ }
+  });
 }
 
 function json(res, status, body) {
@@ -113,7 +135,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'GET' && url.pathname === '/healthz') {
-      json(res, 200, { ok: true, bot: botStarted, connected: state.connected, uptime: process.uptime() });
+      json(res, 200, { ok: true, bot: botStarted, ready: state.botReady, connected: state.connected, uptime: process.uptime() });
       return;
     }
 
@@ -137,8 +159,10 @@ const server = http.createServer(async (req, res) => {
       state.code = null;
       state.error = null;
       state.number = number;
+      state.connected = false;
       json(res, 202, { number });
       startBot(number);
+      watchCreds();
       return;
     }
 
@@ -155,6 +179,7 @@ const server = http.createServer(async (req, res) => {
       json(res, 200, {
         code: state.code,
         connected: state.connected,
+        botReady: state.botReady,
         error: state.error,
         number: state.number,
       });

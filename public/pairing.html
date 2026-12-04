@@ -30,16 +30,19 @@
     border: 0; border-radius: 11px; background: #3ddc84; color: #06210f; cursor: pointer;
   }
   button:disabled { opacity: .55; cursor: progress; }
+  button.ghost { background: #1b2621; color: #cfe0d5; border: 1px solid #2c3b33; font-weight: 500; }
   .out { margin-top: 22px; display: none; }
   .out.show { display: block; }
   .code {
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 30px;
     letter-spacing: 3px; text-align: center; padding: 16px; border-radius: 12px;
     background: #0c1210; border: 1px dashed #3ddc84; color: #3ddc84; font-weight: 700;
+    min-height: 66px; display: grid; place-items: center;
   }
-  .hint { font-size: 12.5px; color: #8fa396; line-height: 1.6; margin: 14px 0 0; }
-  .status { margin-top: 12px; font-size: 13px; color: #cfe0d5; min-height: 18px; }
+  .code.waiting { color: #6b7f72; border-color: #2c3b33; font-size: 20px; letter-spacing: 1px; }
+  .status { margin-top: 12px; font-size: 13px; color: #cfe0d5; min-height: 18px; line-height: 1.5; }
   .err { color: #ff8f8f; }
+  .ok { color: #3ddc84; }
   ol { margin: 12px 0 0; padding-left: 20px; font-size: 12.5px; color: #8fa396; line-height: 1.75; }
 </style>
 </head>
@@ -53,50 +56,94 @@
       <button id="btn" type="submit">Générer le code</button>
     </form>
     <div class="out" id="out">
-      <div class="code" id="code">····-····</div>
-      <div class="status" id="status">En attente…</div>
+      <div class="code waiting" id="code">En attente du code…</div>
+      <div class="status" id="status"></div>
       <ol>
         <li>WhatsApp → Appareils connectés</li>
         <li>Connecter un appareil</li>
         <li>Lier avec un numéro de téléphone</li>
         <li>Saisir le code ci-dessus</li>
       </ol>
+      <button id="retry" class="ghost" type="button">Relancer le pairing</button>
     </div>
   </main>
 <script>
   const form = document.getElementById('f');
   const btn = document.getElementById('btn');
+  const retryBtn = document.getElementById('retry');
   const out = document.getElementById('out');
   const codeEl = document.getElementById('code');
   const statusEl = document.getElementById('status');
-  let timer = null;
 
-  async function poll(number) {
-    const r = await fetch('/api/status?number=' + encodeURIComponent(number));
-    const d = await r.json();
-    if (d.code) codeEl.textContent = d.code;
-    if (d.connected) {
-      statusEl.textContent = '✅ Appareil connecté';
-      statusEl.className = 'status';
-      clearInterval(timer);
-      return;
-    }
-    if (d.error) {
-      statusEl.textContent = '❌ ' + d.error;
-      statusEl.className = 'status err';
-      return;
-    }
-    statusEl.textContent = d.code ? '⏳ Code prêt, validez-le sur WhatsApp…' : '⏳ Génération du code…';
+  let timer = null;
+  let currentNumber = null;
+  let startedAt = 0;
+
+  function setStatus(text, cls) {
+    statusEl.textContent = text;
+    statusEl.className = 'status' + (cls ? ' ' + cls : '');
   }
 
-  form.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const number = document.getElementById('num').value;
+  function setCode(value) {
+    if (value) {
+      codeEl.textContent = value;
+      codeEl.classList.remove('waiting');
+    } else {
+      codeEl.textContent = 'En attente du code…';
+      codeEl.classList.add('waiting');
+    }
+  }
+
+  function stopPolling() {
+    if (timer) clearInterval(timer);
+    timer = null;
+  }
+
+  async function poll() {
+    if (!currentNumber) return;
+    try {
+      const r = await fetch('/api/status?number=' + encodeURIComponent(currentNumber), { cache: 'no-store' });
+      const d = await r.json();
+
+      if (d.code) setCode(d.code);
+
+      if (d.connected) {
+        setStatus('✅ Appareil connecté. Le bot est en ligne.', 'ok');
+        stopPolling();
+        return;
+      }
+      if (d.error) {
+        setStatus('❌ ' + d.error, 'err');
+        stopPolling();
+        return;
+      }
+
+      const seconds = Math.floor((Date.now() - startedAt) / 1000);
+      if (d.code) {
+        setStatus('⏳ Code prêt (' + seconds + ' s). Valide-le sur WhatsApp : Appareils connectés → Connecter un appareil → Lier avec un numéro.');
+      } else if (d.botReady) {
+        setStatus('⏳ Connexion WhatsApp en cours, le code arrive… (' + seconds + ' s)');
+      } else {
+        setStatus('⏳ Démarrage du bot… (' + seconds + ' s)');
+      }
+
+      // Le service gratuit a repris après une mise en veille : on relance.
+      if (!d.code && seconds > 45) {
+        setStatus('⚠️ Aucun code reçu après 45 s. Appuie sur « Relancer le pairing » (le service gratuit se met en veille).', 'err');
+      }
+    } catch (e) {
+      setStatus('⚠️ Connexion au serveur interrompue, nouvelle tentative…', 'err');
+    }
+  }
+
+  async function requestPairing(number) {
+    currentNumber = number;
+    startedAt = Date.now();
     btn.disabled = true;
+    retryBtn.disabled = true;
     out.classList.add('show');
-    codeEl.textContent = '····-····';
-    statusEl.className = 'status';
-    statusEl.textContent = '⏳ Génération du code…';
+    setCode(null);
+    setStatus('⏳ Envoi de la demande…');
     try {
       const r = await fetch('/api/pair', {
         method: 'POST',
@@ -106,15 +153,26 @@
       const d = await r.json();
       if (!r.ok) throw new Error(d.error || 'Erreur');
     } catch (err) {
-      statusEl.textContent = '❌ ' + err.message;
-      statusEl.className = 'status err';
+      setStatus('❌ ' + err.message, 'err');
       btn.disabled = false;
+      retryBtn.disabled = false;
       return;
     }
-    clearInterval(timer);
-    poll(number);
-    timer = setInterval(() => poll(number), 2500);
+    stopPolling();
+    poll();
+    timer = setInterval(poll, 2000);
     btn.disabled = false;
+    retryBtn.disabled = false;
+  }
+
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const number = document.getElementById('num').value.trim();
+    if (number) requestPairing(number);
+  });
+
+  retryBtn.addEventListener('click', () => {
+    if (currentNumber) requestPairing(currentNumber);
   });
 </script>
 </body>
