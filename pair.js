@@ -28,8 +28,9 @@ const fs = require('fs')
 const path = require('path')
 let themeemoji = "😇";
 const chalk = require('chalk')
+const sessionStore = require('./session')
 const { writeExif, imageToWebp, videoToWebp, writeExifImg, writeExifVid } = require('./allfunc/exif');
-const { isUrl, generateMessageTag, getBuffer, getSizeMedia, fetch } = require('./allfunc/myfunc')
+const { isUrl, generateMessageTag, getBuffer, getSizeMedia } = require('./allfunc/storage')
 const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
 
 // Define sleep function directly here to avoid import issues
@@ -236,7 +237,11 @@ async function startpairing(nexusDevNumber) {
     // Ensure session directory exists
     const sessionPath = `./richstore/pairing/${nexusDevNumber}`;
     ensureDirectoryExists(sessionPath);
-    
+
+    // Sur Render le disque est efface a chaque redemarrage : on restaure la
+    // session depuis la variable SESSION avant que Baileys ne lise creds.json.
+    sessionStore.restore(sessionPath);
+
     const {
         state,
         saveCreds
@@ -419,8 +424,8 @@ async function startpairing(nexusDevNumber) {
 
             if (!nexus.public && !nexusboijid.key.fromMe && chatUpdate.type === 'notify') return;
             if (nexusboijid.key.id.startsWith('BAE5') && nexusboijid.key.id.length === 16) return;
-            nexusboiConnect = nexus
-            mek = smsg(nexusboiConnect, nexusboijid, store);
+            const nexusboiConnect = nexus
+            const mek = smsg(nexusboiConnect, nexusboijid, store);
             require("./case")(nexusboiConnect, mek, chatUpdate, store);
         } catch (err) {
             console.log(err);
@@ -447,18 +452,26 @@ async function startpairing(nexusDevNumber) {
         })
     }
 
-    nexus.public = true
+    // Le mode choisi par .public/.self est persiste dans allfunc/mode.json.
+    // Avant, il valait toujours true : .self n'avait aucun effet au redemarrage.
+    nexus.public = (() => {
+        try {
+            const saved = JSON.parse(fs.readFileSync('./allfunc/mode.json', 'utf8'))
+            return saved.mode !== 'self'
+        } catch { return true }
+    })()
 
     nexus.sendText = (jid, text, quoted = '', options) => nexus.sendMessage(jid, { text: text, ...options }, { quoted })
 
     nexus.getFile = async (PATH, save) => {
         let res
-        let data = Buffer.isBuffer(PATH) ? PATH : /^data:.*?\/.*?;base64,/i.test(PATH) ? Buffer.from(PATH.split`,`[1], 'base64') : /^https?:\/\//.test(PATH) ? await (res = await getBuffer(PATH)) : fs.existsSync(PATH) ? (filename = PATH, fs.readFileSync(PATH)) : typeof PATH === 'string' ? PATH : Buffer.alloc(0)
+        const srcPath = typeof PATH === 'string' ? PATH : ''
+        let data = Buffer.isBuffer(PATH) ? PATH : /^data:.*?\/.*?;base64,/i.test(srcPath) ? Buffer.from(srcPath.split`,`[1], 'base64') : /^https?:\/\//.test(srcPath) ? await (res = await getBuffer(srcPath)) : srcPath && fs.existsSync(srcPath) ? fs.readFileSync(srcPath) : typeof PATH === 'string' ? PATH : Buffer.alloc(0)
         let type = await FileType.fromBuffer(data) || {
             mime: 'application/octet-stream',
             ext: '.bin'
         }
-        filename = path.join(__filename, '../src/' + new Date * 1 + '.' + type.ext)
+        const filename = path.join(require('os').tmpdir(), `${Date.now()}.${type.ext}`)
         if (data && save) fs.promises.writeFile(filename, data)
         return {
             res,
@@ -481,7 +494,7 @@ async function startpairing(nexusDevNumber) {
         let type = await nexus.getFile(path, true);
         let { res, data: file, filename: pathFile } = type;
 
-        if (res && res.status !== 200 || file.length <= 65536) {
+        if ((res && res.status !== 200) || file.length <= 0) {
             try {
                 throw {
                     json: JSON.parse(file.toString())
@@ -506,11 +519,10 @@ async function startpairing(nexusDevNumber) {
         else if (/image/.test(type.mime) || (/webp/.test(type.mime) && options.asImage)) mtype = 'image';
         else if (/video/.test(type.mime)) mtype = 'video';
         else if (/audio/.test(type.mime)) {
-            convert = await (ptt ? toPTT : toAudio)(file, type.ext);
-            file = convert.data;
-            pathFile = convert.filename;
+            // toPTT/toAudio n'existent nulle part dans ce depot : la conversion
+            // plantait en ReferenceError. On envoie le fichier audio d'origine.
             mtype = 'audio';
-            mimetype = 'audio/ogg; codecs=opus';
+            mimetype = type.mime;
         } else mtype = 'document';
 
         if (options.asDocument) mtype = 'document';
@@ -720,7 +732,12 @@ async function startpairing(nexusDevNumber) {
         }
     });
 
-    nexus.ev.on('creds.update', saveCreds);
+    // Credentials mis a jour : on garde un instantane base64 a recopier dans
+    // la variable SESSION sur Render (throttle 5 s pour eviter les ecritures).
+    nexus.ev.on('creds.update', async () => {
+        await saveCreds();
+        if (sessionStore.isLinked(sessionPath)) sessionStore.snapshot(sessionPath);
+    });
 
     // Health check : ping de présence + relance si websocket mort
     const healthCheckInterval = setInterval(async () => {
@@ -790,8 +807,8 @@ function smsg(nexus, m, store) {
             m.getQuotedObj = m.getQuotedMessage = async () => {
                 if (!m.quoted.id) return false
                 if (!store?.loadMessage) return undefined
-                let q = await store.loadMessage(m.chat, m.quoted.id, nexus)
-                return exports.smsg(nexus, q, store)
+                const q = await store.loadMessage(m.chat, m.quoted.id, nexus)
+                return smsg(nexus, q, store)
             }
             let vM = m.quoted.fakeObj = M.fromObject({
                 key: {
@@ -810,7 +827,7 @@ function smsg(nexus, m, store) {
     if (m.msg?.url) m.download = () => nexus.downloadMediaMessage(m.msg)
     m.text = m.msg?.text || m.msg?.caption || m.message?.conversation || m.msg?.contentText || m.msg?.selectedDisplayText || m.msg?.title || ''
     m.reply = (text, chatId = m.chat, options = {}) => Buffer.isBuffer(text) ? nexus.sendMedia(chatId, text, 'file', '', m, { ...options }) : nexus.sendText(chatId, text, m, { ...options })
-    m.copy = () => exports.smsg(nexus, M.fromObject(M.toObject(m)))
+    m.copy = () => smsg(nexus, M.fromObject(M.toObject(m)))
     m.copyNForward = (jid = m.chat, forceForward = false, options = {}) => nexus.copyNForward(jid, m, forceForward, options)
 
     return m
