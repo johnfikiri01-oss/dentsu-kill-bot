@@ -1,0 +1,7 @@
+node_modules/
+richstore/pairing/
+creds.json
+.env
+.env.*
+!.env.example
+*.log
