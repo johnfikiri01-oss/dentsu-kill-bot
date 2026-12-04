@@ -869,12 +869,16 @@ if (stdout) return m.reply(stdout)
 }
 } catch (err) {
 console.log(require("util").format(err));
-}
-}
-let file = require.resolve(__filename)
-require('fs').watchFile(file, () => {
-require('fs').unwatchFile(file)
-console.log('\x1b[0;32m'+__filename+' \x1b[1;32mupdated!\x1b[0m')
-delete require.cache[file]
-require(file)
-})
+// Rend l'échec visible côté WhatsApp au lieu de laisser la commande sans réponse.
+// On relit le texte du message : `isCmd` et `command` sont déclarés dans le try,
+// donc hors de portée ici.
+try {
+  const raw = String(m.text || m.body || '').trim();
+  if (raw.startsWith('.')) {
+    const cmdFailure = raw.slice(1).split(/ +/)[0];
+    await rich.sendMessage(m.chat, {
+      text: `⚠️ La commande *${cmdFailure}* a échoué sur ce message.`
+    }, { quoted: m }).catch(() => {});
+  }
+} catch (_) { /* ne jamais masquer l'erreur d'origine par un échec d'envoi */ }
+     }
