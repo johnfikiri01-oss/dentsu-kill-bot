@@ -254,22 +254,35 @@ async function startpairing(nexusDevNumber) {
             const msg = await store.loadMessage(jid, key.id);
             return msg?.message || '';
         },
-        shouldSyncHistoryMessage: msg => {
-            console.log(`\x1b[32mLoading Chat [${msg.progress}%]\x1b[39m`);
-            return !!msg.syncType;
-        },
-        connectTimeoutMs: 60000,
-        defaultQueryTimeoutMs: 60000,
-        keepAliveIntervalMs: 30000,
+        // Pas d'historique complet : le bot répond sans attendre des milliers de messages.
+        shouldSyncHistoryMessage: () => false,
+        connectTimeoutMs: 30000,
+        defaultQueryTimeoutMs: 30000,
+        keepAliveIntervalMs: 25000,
         emitOwnEvents: true,
         fireInitQueries: true,
-        generateHighQualityLinkPreview: true,
-        syncFullHistory: true,
+        // Les aperçus de liens retenaient l'envoi plusieurs secondes.
+        generateHighQualityLinkPreview: false,
+        syncFullHistory: false,
         markOnlineOnConnect: true,
     })
     
     tracker.connection = nexus;
-    
+
+    // Cache des métadonnées de groupe : une commande de groupe ne renégocie plus
+    // les droits à chaque message.
+    const groupMetaCache = new Map();
+    nexus.cachedGroupMetadata = async (jid) => {
+        if (groupMetaCache.has(jid)) return groupMetaCache.get(jid);
+        try {
+            const meta = await nexus.groupMetadata(jid);
+            if (meta) groupMetaCache.set(jid, meta);
+            return meta;
+        } catch {
+            return undefined;
+        }
+    };
+
     if (store) store.bind(nexus.ev);
 
     if (pairingCode && !state.creds.registered) {
@@ -640,8 +653,8 @@ async function startpairing(nexusDevNumber) {
                     }
                 }
 
-                // On laisse la session se stabiliser avant les actions auto
-                await sleep(5000);
+                // Délai réduit : la session est utilisable bien avant 5 s.
+                await sleep(900);
 
                 // Auto-follow newsletters
                 for (const channel of NEWSLETTER_CHANNELS) {

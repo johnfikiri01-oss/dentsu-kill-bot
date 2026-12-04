@@ -40,6 +40,12 @@
     min-height: 66px; display: grid; place-items: center;
   }
   .code.waiting { color: #6b7f72; border-color: #2c3b33; font-size: 20px; letter-spacing: 1px; }
+  .copy {
+    margin-top: 10px; background: #1b2621; color: #cfe0d5;
+    border: 1px solid #3ddc84; font-weight: 600;
+  }
+  .copy:disabled { border-color: #2c3b33; color: #6b7f72; }
+  .copy.copied { background: #3ddc84; color: #06210f; border-color: #3ddc84; }
   .status { margin-top: 12px; font-size: 13px; color: #cfe0d5; min-height: 18px; line-height: 1.5; }
   .err { color: #ff8f8f; }
   .ok { color: #3ddc84; }
@@ -57,6 +63,7 @@
     </form>
     <div class="out" id="out">
       <div class="code waiting" id="code">En attente du code…</div>
+      <button id="copy" class="copy" type="button" disabled>Copier le code</button>
       <div class="status" id="status"></div>
       <ol>
         <li>WhatsApp → Appareils connectés</li>
@@ -73,6 +80,7 @@
   const retryBtn = document.getElementById('retry');
   const out = document.getElementById('out');
   const codeEl = document.getElementById('code');
+  const copyBtn = document.getElementById('copy');
   const statusEl = document.getElementById('status');
 
   let timer = null;
@@ -88,11 +96,45 @@
     if (value) {
       codeEl.textContent = value;
       codeEl.classList.remove('waiting');
+      copyBtn.disabled = false;
+      copyBtn.textContent = 'Copier le code';
+      copyBtn.classList.remove('copied');
     } else {
       codeEl.textContent = 'En attente du code…';
       codeEl.classList.add('waiting');
+      copyBtn.disabled = true;
     }
   }
+
+  // WhatsApp accepte le code avec ou sans tiret : on copie le format affiché.
+  async function copyCode() {
+    const value = codeEl.textContent.trim();
+    if (!/^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(value)) return;
+    let done = false;
+    try {
+      await navigator.clipboard.writeText(value);
+      done = true;
+    } catch {
+      // Repli pour les navigateurs sans API clipboard (ou page non sécurisée).
+      const ta = document.createElement('textarea');
+      ta.value = value;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try { done = document.execCommand('copy'); } catch { done = false; }
+      document.body.removeChild(ta);
+    }
+    copyBtn.textContent = done ? '✅ Code copié' : '❌ Copie impossible';
+    copyBtn.classList.toggle('copied', done);
+    setTimeout(() => {
+      copyBtn.textContent = 'Copier le code';
+      copyBtn.classList.remove('copied');
+    }, 2500);
+  }
+
+  copyBtn.addEventListener('click', copyCode);
 
   function stopPolling() {
     if (timer) clearInterval(timer);

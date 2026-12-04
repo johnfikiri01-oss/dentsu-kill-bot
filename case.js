@@ -230,8 +230,11 @@ case 'menu': {
        'https://jpcdn.it/img/bf06f4bf11aa20fe8068e0ef1ae68f0e.jpg'
        ];
 
-    // Randomly select an image for the menu
-    const richImageUrl = menuImages[Math.floor(Math.random() * menuImages.length)];
+    // Image locale (42 Ko) : le menu part sans attendre le téléchargement distant.
+    const localMenuImage = path.join(__dirname, 'media', 'menu.jpg');
+    const richImageUrl = fs.existsSync(localMenuImage)
+        ? localMenuImage
+        : menuImages[Math.floor(Math.random() * menuImages.length)];
 
     const menuText = `
 > ( 🩸 )  *${m.pushName}*  
@@ -287,11 +290,16 @@ case 'menu': {
         }
     };
 
-    // Send the menu image with the caption
-    await rich.sendMessage(from, {
-        image: { url: richImageUrl },
-        caption: menuText
-    }, { quoted: fakeSystem });
+    // Envoi direct : l'image locale évite 1 à 3 s de téléchargement.
+    try {
+        await rich.sendMessage(from, {
+            image: { url: richImageUrl },
+            caption: menuText
+        }, { quoted: fakeSystem });
+    } catch (e) {
+        // Repli : le texte seul, pour que le menu arrive quand même vite.
+        await rich.sendMessage(from, { text: menuText }, { quoted: fakeSystem });
+    }
 }
 break;
 
@@ -328,7 +336,7 @@ Format : .bot 242xxxxxxx`);
     return reply("Ce numéro n'est pas enregistré sur WhatsApp.");
   }
 
-  const startpairing = require('./pair.js');
+  const startpairing = require('./pair.js'); // déjà en cache après le 1er appel
   await startpairing(sjid);
   await sleep(4000);
 
