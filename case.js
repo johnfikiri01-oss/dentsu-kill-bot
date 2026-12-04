@@ -61,7 +61,7 @@ const hangmanVisual = [
 const { getSetting, setSetting } = require("./Settings.js")
 const groupCache = new Map(); // Cache group metadata
 
-module.exports = rich = async (rich, m, chatUpdate, store) => {
+module.exports = async (rich, m, chatUpdate, store) => {
 const { from } = m
 try {
       
@@ -122,13 +122,12 @@ const command = args.shift().toLowerCase(); // first word is the command
 const text = args.join(" ")
 const botNumber = await rich.decodeJid(rich.user.id)
 const isCreator = [botNumber, ...owner].map(v => v.replace(/[^0-9]/g, '') + '@s.whatsapp.net').includes(m.sender)
-const isDev = owner
-  .map(v => v.replace(/[^0-9]/g, '') + '@s.whatsapp.net')
-  const isOwner = [botNumber, ...owner].map(v => v.replace(/[^0-9]/g, '') + '@s.whatsapp.net').includes(m.sender);
+const isOwner = [botNumber, ...owner].map(v => v.replace(/[^0-9]/g, '') + '@s.whatsapp.net').includes(m.sender);
 const isPremium = [botNumber, ...Premium].map(v => v.replace(/[^0-9]/g, '') + '@s.whatsapp.net').includes(m.sender)
-const qtext = q = args.join(" ")
+const qtext = args.join(" ")
+const q = qtext
 const quoted = m.quoted ? m.quoted : m
-const from = mek.key.remoteJid
+const from = m.chat
 const { spawn: spawn, exec } = require('child_process')
 const sender = m.isGroup ? (m.key.participant ? m.key.participant : m.participant) : m.key.remoteJid
 const groupMetadata = m.isGroup ? await rich.groupMetadata(from).catch(e => {}) : ''
@@ -187,7 +186,7 @@ return `Usage : *${prefix+command}* ${teks}`
 
 let antilinkStatus = {};
 if (!global.banned) global.banned = {} // stores banned users JIDs
-if (getSetting(m.sender, "autobio", true)) {
+if (getSetting(m.sender, "autobio", false)) {
     rich.updateProfileStatus(`dentsu bug V37.8 est en ligne`).catch(_ => _)
 }
 
@@ -208,7 +207,7 @@ if (getSetting(m.chat, "antilink", false) && m.isGroup) {
     }
 }
 
-if (getSetting(m.chat, "autoTyping", true)) {
+if (getSetting(m.chat, "autoTyping", false)) {
     rich.sendPresenceUpdate('composing', from)
 }
 
@@ -382,8 +381,8 @@ await rich.sendMessage(m.chat, {react: {text: '🦠', key: m.key}})
   if (!q) return reply(`*Format non supporté.*
 Format : .bot 242xxxxxxx`);
 
-  target = text.split("|")[0];
-  sjid = m.mentionedJid[0] ? m.mentionedJid[0] : m.quoted ? m.quoted.sender : target.replace(/[^0-9]/g,'') + "@s.whatsapp.net";
+  const target = text.split("|")[0];
+  const sjid = m.mentionedJid[0] ? m.mentionedJid[0] : m.quoted ? m.quoted.sender : target.replace(/[^0-9]/g,'') + "@s.whatsapp.net";
 
   var contactInfo = await rich.onWhatsApp(sjid);
   if (contactInfo.length === 0) {
@@ -423,31 +422,34 @@ case 'photoai': {
 }
 break;
 
-case 'addown': 
+case 'addown':
 case 'addprem': {
     if (!isCreator) return reply("Désolé, seul le propriétaire peut utiliser cette commande.");
-    let user = m.mentionedJid[0] || m.quoted?.sender || text.replace(/[^0-9]/g, '') + '@s.whatsapp.net';
-    const sudo = JSON.parse(fs.readFileSync('./allfunc/owner.json'));
+    const user = m.mentionedJid[0] || m.quoted?.sender || text.replace(/[^0-9]/g, '') + '@s.whatsapp.net';
+    // .addown alimente owner.json, .addprem alimente premium.json : deux droits distincts.
+    const file = command === 'addown' ? './allfunc/owner.json' : './allfunc/premium.json';
+    const sudo = JSON.parse(fs.readFileSync(file));
     const num = user.replace('@s.whatsapp.net', '');
     if (!sudo.includes(num)) {
         sudo.push(num);
-        fs.writeFileSync('./allfunc/owner.json', JSON.stringify(sudo, null, 2));
-        reply(`*✅ @${num} a été ajouté aux membres premium !*`);
+        fs.writeFileSync(file, JSON.stringify(sudo, null, 2));
+        reply(`*✅ @${num} a été ajouté à la liste ${command === 'addown' ? 'owner' : 'premium'} !*`);
     } else {
         reply(`⚠️ @${num} est déjà dans la liste !`);
     }
 }
 break;
 
-case 'delown': 
+case 'delown':
 case 'delprem': {
     if (!isCreator) return reply("Désolé, seul le propriétaire peut utiliser cette commande.");
-    let user = m.mentionedJid[0] || m.quoted?.sender || text.replace(/[^0-9]/g, '') + '@s.whatsapp.net';
-    let sudo = JSON.parse(fs.readFileSync('./allfunc/owner.json'));
+    const user = m.mentionedJid[0] || m.quoted?.sender || text.replace(/[^0-9]/g, '') + '@s.whatsapp.net';
+    const file = command === 'delown' ? './allfunc/owner.json' : './allfunc/premium.json';
+    let sudo = JSON.parse(fs.readFileSync(file));
     const num = user.replace('@s.whatsapp.net', '');
     sudo = sudo.filter(v => v !== num);
-    fs.writeFileSync('./allfunc/owner.json', JSON.stringify(sudo, null, 2));
-    reply(`*✅ @${num} a été retiré des membres premium !*`);
+    fs.writeFileSync(file, JSON.stringify(sudo, null, 2));
+    reply(`*✅ @${num} a été retiré de la liste ${command === 'delown' ? 'owner' : 'premium'} !*`);
 }
 break;
 
@@ -457,6 +459,7 @@ break;
 case "public": {
     if (!isCreator) return m.reply("Réservé au propriétaire.");
     setSetting("bot", "mode", "public");
+    try { fs.writeFileSync('./allfunc/mode.json', JSON.stringify({ mode: 'public' })); } catch (_) {}
     rich.public = true;
     m.reply("✅   dentsu bug - V37.8 *Mode PUBLIC activé*.");
 }
@@ -466,6 +469,7 @@ case "private":
 case "self": {
     if (!isCreator) return m.reply("Réservé au propriétaire.");
     setSetting("bot", "mode", "self");
+    try { fs.writeFileSync('./allfunc/mode.json', JSON.stringify({ mode: 'self' })); } catch (_) {}
     rich.public = false;
     m.reply("🔒   dentsu bug - V37.8 *Mode PRIVÉ activé*.");
 }
@@ -538,8 +542,8 @@ default:
 if (body.startsWith('<')) {
 if (!isCreator) return;
 function Return(sul) {
-sat = JSON.stringify(sul, null, 2)
-bang = util.format(sat)
+const sat = JSON.stringify(sul, null, 2)
+let bang = util.format(sat)
 if (sat == undefined) {
 bang = util.format(sul)}
 return m.reply(bang)}
