@@ -28,7 +28,6 @@ const PAGE = fs.readFileSync(path.join(PUBLIC_DIR, 'pairing.html'), 'utf8');
 const state = {
   code: null,
   number: null,
-  connected: false,
   botReady: false,
   error: null,
   startedAt: new Date().toISOString(),
@@ -38,27 +37,31 @@ const state = {
 let requestedNumber = null;
 let botStarted = false;
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
 function cleanNumber(input) {
   const digits = String(input || '').replace(/[^0-9]/g, '');
   return digits.length >= 8 && digits.length <= 15 ? digits : null;
 }
 
-function readPairingFile() {
+/**
+ * Lit le code écrit par le bot. `since` (ms) évite d'afficher un ancien code
+ * resté sur le disque après un redémarrage : seul un code plus récent compte.
+ */
+function readPairingFile(since = 0) {
   try {
     const raw = JSON.parse(fs.readFileSync(PAIRING_FILE, 'utf8'));
-    if (raw && raw.code) {
-      state.code = raw.code;
-      state.number = raw.number || state.number;
-      state.startedAt = raw.timestamp || state.startedAt;
-    }
-  } catch { /* fichier absent ou en cours d'écriture */ }
+    const at = Date.parse(raw?.timestamp || '') || 0;
+    if (!raw?.code || at < since) return null;
+    return { code: raw.code, number: raw.number, at };
+  } catch {
+    return null;
+  }
 }
 
 function watchPairingFile() {
   try {
     fs.mkdirSync(path.dirname(PAIRING_FILE), { recursive: true });
-    fs.watchFile(PAIRING_FILE, { interval: 1000 }, readPairingFile);
-    readPairingFile();
   } catch { /* ignore */ }
 }
 
@@ -71,13 +74,23 @@ async function startBot(number) {
   botStarted = true;
   state.number = number;
   state.error = null;
-  state.connected = false;
+  state.code = null;
+  state.botReady = false;
+  state.requestedAt = Date.now();
 
   try {
+    // Un creds.json d'un ancien déploiement empêche la génération d'un code :
+    // le bot croit déjà être enregistré. On repart d'une session propre.
+    const sessionDir = path.join(ROOT, 'richstore', 'pairing', number);
+    if (fs.existsSync(sessionDir) && !isLinked(number)) {
+      fs.rmSync(sessionDir, { recursive: true, force: true });
+      console.log('[web] ancienne session non liée supprimée pour', number);
+    }
+
     const startpairing = require(path.join(ROOT, 'pair.js'));
     // `startpairing` se résout dès que le socket est créé : ce n'est PAS une
-    // connexion. La vraie connexion est détectée plus bas (voir connectionWatch).
-    await startpairing(number);
+    // connexion. La vraie connexion est vérifiée par `isLinked()`.
+    state.sock = await startpairing(number);
     state.botReady = true;
     console.log('[web] socket ouvert pour', number, '- en attente du code');
   } catch (err) {
@@ -88,21 +101,20 @@ async function startBot(number) {
 }
 
 /**
- * Détecte la vraie connexion WhatsApp en lisant `creds.json`.
- * On ne se fie pas au retour de `startpairing`, qui ne signifie rien de tel.
+ * Indique si l'appareil est réellement lié, en lisant `creds.json` à chaque fois.
+ * Un simple retour de `startpairing` ne prouve rien : Baileys écrit ce fichier
+ * dès le démarrage, avant toute validation WhatsApp.
  */
-function watchCreds() {
-  if (!state.number) return;
-  const credsPath = path.join(ROOT, 'richstore', 'pairing', state.number, 'creds.json');
-  fs.watchFile(credsPath, { interval: 1000 }, () => {
-    try {
-      const creds = JSON.parse(fs.readFileSync(credsPath, 'utf8'));
-      if (creds?.me?.id && !state.connected) {
-        state.connected = true;
-        console.log('[web] WhatsApp connecté pour', state.number);
-      }
-    } catch { /* fichier en cours d'écriture */ }
-  });
+function isLinked(number) {
+  if (!number) return false;
+  try {
+    const creds = JSON.parse(
+      fs.readFileSync(path.join(ROOT, 'richstore', 'pairing', number, 'creds.json'), 'utf8')
+    );
+    return Boolean(creds?.registered && creds?.me?.id);
+  } catch {
+    return false;
+  }
 }
 
 function json(res, status, body) {
@@ -135,7 +147,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'GET' && url.pathname === '/healthz') {
-      json(res, 200, { ok: true, bot: botStarted, ready: state.botReady, connected: state.connected, uptime: process.uptime() });
+      json(res, 200, { ok: true, bot: botStarted, ready: state.botReady, connected: isLinked(state.number), uptime: process.uptime() });
       return;
     }
 
@@ -149,20 +161,23 @@ const server = http.createServer(async (req, res) => {
         return;
       }
 
-      // Un seul couplage à la fois : on relance proprement si le numéro change.
-      if (botStarted && state.number !== number) {
-        json(res, 409, { error: 'Un couplage est déjà en cours. Redémarrez le service pour changer de numéro.' });
-        return;
+      // Chaque demande repart d'une session neuve : sans ça, une relance sur le
+      // même numéro réutilise le socket existant et n'envoie aucun nouveau code.
+      if (botStarted) {
+        try { state.sock?.end?.(new Error('nouvelle demande de pairing')); } catch { /* ignore */ }
+        state.sock = null;
+        botStarted = false;
+        await sleep(500);
       }
 
       requestedNumber = number;
       state.code = null;
       state.error = null;
       state.number = number;
-      state.connected = false;
+      state.requestedAt = Date.now();
+
       json(res, 202, { number });
       startBot(number);
-      watchCreds();
       return;
     }
 
@@ -177,8 +192,8 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       json(res, 200, {
-        code: state.code,
-        connected: state.connected,
+        code: state.code || readPairingFile(state.requestedAt || 0)?.code || null,
+        connected: isLinked(number),
         botReady: state.botReady,
         error: state.error,
         number: state.number,
