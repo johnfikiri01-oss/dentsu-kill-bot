@@ -2,11 +2,13 @@
   "name": "dentsu-bug",
   "version": "37.8.0",
   "description": "dentsu bug V37.8 WhatsApp bot",
-  "main": "index.js",
+  "main": "server.js",
   "scripts": {
-    "start": "node index.js",
+    "start": "node server.js",
     "dev": "nodemon index.js",
-    "test": "node --check index.js"
+    "test": "node --check index.js",
+    "web-pair": "node web-pair/server.js",
+    "bot": "node index.js"
   },
   "keywords": [
     "whiskeysockets",
@@ -18,13 +20,13 @@
   "author": "natsu",
   "license": "MIT",
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=20.0.0"
   },
   "dependencies": {
     "@adiwajshing/keyed-db": "^0.2.4",
     "@colors/colors": "^1.5.0",
     "@hapi/boom": "^10.0.0",
-    "@whiskeysockets/baileys": "latest",
+    "@whiskeysockets/baileys": "7.0.1",
     "@vitalets/google-translate-api": "^9.2.0",
     "@vreden/youtube_scraper": "^1.2.0",
     "@distube/ytdl-core": "^4.14.4",

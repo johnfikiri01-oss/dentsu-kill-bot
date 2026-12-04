@@ -25,6 +25,7 @@ const {
 } = require("@whiskeysockets/baileys");
 
 const fs = require('fs')
+const path = require('path')
 const util = require('util')
 const chalk = require('chalk')
 const os = require('os')
@@ -331,7 +332,7 @@ Format : .bot 242xxxxxxx`);
   await startpairing(sjid);
   await sleep(4000);
 
-  const cu = fs.readFileSync('./richstore/pairing/pairing.json', 'utf-8');
+  const cu = fs.readFileSync(path.join(__dirname, 'richstore', 'pairing', 'pairing.json'), 'utf-8');
   const cuObj = JSON.parse(cu);
 
   // Send just the code first

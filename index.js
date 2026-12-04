@@ -57,8 +57,29 @@ async function main() {
     return;
   }
 
-  // Aucune session : saisie du numéro sur la console Ptérodactyle
+  // Aucune session : numéro depuis l'environnement (Render, Docker) ou la console
   console.log(chalk.yellow(`ℹ️  Aucune session active trouvée.`));
+
+  const envNumber = (process.env.WHATSAPP_NUMBER || '').replace(/[^0-9]/g, '');
+  if (envNumber && envNumber.length >= 8) {
+    console.log(chalk.cyan(`🔄 Génération du code de connexion pour : ${envNumber}...`));
+    try {
+      await startpairing(envNumber);
+      // On garde le process en vie : la connexion WhatsApp doit rester ouverte.
+      await new Promise(() => {});
+    } catch (err) {
+      console.log(chalk.red(`\n❌ Erreur lors du couplage : ${err.message}`));
+      process.exit(1);
+    }
+    return;
+  }
+
+  if (!process.stdin.isTTY) {
+    console.log(chalk.red(`\n❌ Aucun terminal et aucune variable WHATSAPP_NUMBER.`));
+    console.log(chalk.yellow(`   Définissez WHATSAPP_NUMBER (ex: 242065141056) dans les variables d'environnement.`));
+    process.exit(1);
+  }
+
   console.log(chalk.cyan(`📱 Entrez votre numéro WhatsApp avec l'indicatif pays (ex: 242065141056 ou 33612345678) :`));
 
   const rl = readline.createInterface({

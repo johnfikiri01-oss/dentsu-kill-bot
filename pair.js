@@ -10,7 +10,8 @@ const {
     proto,
     downloadContentFromMessage,
     fetchLatestBaileysVersion,
-    makeInMemoryStore
+    makeInMemoryStore,
+    generateWAMessageContent
 } = require("@whiskeysockets/baileys");
 const NodeCache = require("node-cache");
 const _ = require('lodash')
@@ -289,7 +290,7 @@ async function startpairing(nexusDevNumber) {
                 
                 ensureDirectoryExists('./richstore/pairing');
                 fs.writeFileSync(
-                    './richstore/pairing/pairing.json',
+                    path.join(__dirname, 'richstore', 'pairing', 'pairing.json'),
                     JSON.stringify({ 
                         number: nexusDevNumber,
                         code: code,
@@ -775,6 +776,7 @@ function smsg(nexus, m, store) {
             m.quoted.mentionedJid = m.msg.contextInfo ? m.msg.contextInfo.mentionedJid : []
             m.getQuotedObj = m.getQuotedMessage = async () => {
                 if (!m.quoted.id) return false
+                if (!store?.loadMessage) return undefined
                 let q = await store.loadMessage(m.chat, m.quoted.id, nexus)
                 return exports.smsg(nexus, q, store)
             }
