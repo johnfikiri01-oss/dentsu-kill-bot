@@ -13,6 +13,7 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const sessionStore = require('./session');
 
 const ROOT = process.env.BOT_DIR ? path.resolve(process.env.BOT_DIR) : __dirname;
 process.chdir(ROOT);
@@ -38,6 +39,20 @@ let requestedNumber = null;
 let botStarted = false;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Secret de pairing. S'il est defini, il faut le fournir pour lire un code ou
+ * en demander un : sans lui, n'importe qui pouvait lire le code de la session.
+ * Laisser vide garde l'ancien comportement (deconseille).
+ */
+const PAIR_SECRET = process.env.PAIR_SECRET || '';
+
+function secretOk(req, url) {
+  if (!PAIR_SECRET) return true;
+  const given = req.headers['x-pair-secret'] || url.searchParams.get('secret') || '';
+  return given === PAIR_SECRET;
+}
+
 
 function cleanNumber(input) {
   const digits = String(input || '').replace(/[^0-9]/g, '');
@@ -107,14 +122,7 @@ async function startBot(number) {
  */
 function isLinked(number) {
   if (!number) return false;
-  try {
-    const creds = JSON.parse(
-      fs.readFileSync(path.join(ROOT, 'richstore', 'pairing', number, 'creds.json'), 'utf8')
-    );
-    return Boolean(creds?.registered && creds?.me?.id);
-  } catch {
-    return false;
-  }
+  return sessionStore.isLinked(path.join(ROOT, 'richstore', 'pairing', number));
 }
 
 function json(res, status, body) {
@@ -152,6 +160,10 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && url.pathname === '/api/pair') {
+      if (!secretOk(req, url)) {
+        json(res, 401, { error: 'Secret de pairing invalide.' });
+        return;
+      }
       const body = await readBody(req);
       let payload = {};
       try { payload = JSON.parse(body || '{}'); } catch { /* ignore */ }
@@ -164,7 +176,10 @@ const server = http.createServer(async (req, res) => {
       // Chaque demande repart d'une session neuve : sans ça, une relance sur le
       // même numéro réutilise le socket existant et n'envoie aucun nouveau code.
       if (botStarted) {
-        try { state.sock?.end?.(new Error('nouvelle demande de pairing')); } catch { /* ignore */ }
+        // Baileys expose end()/logout() sur le retour de makeWASocket ; on tente
+        // les deux, puis on laisse 500 ms au socket pour se fermer.
+        try { await (state.sock?.end?.(new Error('nouvelle demande de pairing')) ?? null); } catch { /* ignore */ }
+        try { state.sock?.ws?.close?.(); } catch { /* ignore */ }
         state.sock = null;
         botStarted = false;
         await sleep(500);
@@ -182,6 +197,10 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'GET' && url.pathname === '/api/status') {
+      if (!secretOk(req, url)) {
+        json(res, 401, { error: 'Secret de pairing invalide.' });
+        return;
+      }
       const number = cleanNumber(url.searchParams.get('number'));
       if (!number) {
         json(res, 400, { error: 'Numéro invalide.' });
@@ -191,13 +210,47 @@ const server = http.createServer(async (req, res) => {
         json(res, 404, { error: 'Aucun pairing en cours pour ce numéro.' });
         return;
       }
+      // Une session sauvegardee existe : on le signale pour que la page
+      // propose de la copier dans la variable SESSION.
+      let sessionAvailable = false;
+      try {
+        sessionAvailable = fs.existsSync(path.join(ROOT, 'richstore', 'pairing', 'session.txt'));
+      } catch { /* ignore */ }
+
       json(res, 200, {
         code: state.code || readPairingFile(state.requestedAt || 0)?.code || null,
+        sessionAvailable,
         connected: isLinked(number),
         botReady: state.botReady,
         error: state.error,
         number: state.number,
       });
+      return;
+    }
+
+    // Session encodée à recopier dans la variable SESSION (Render), pour ne
+    // plus jamais ressaisir de code après un redéploiement.
+    if (req.method === 'GET' && url.pathname === '/api/session') {
+      if (!secretOk(req, url)) {
+        json(res, 401, { error: 'Secret de pairing invalide.' });
+        return;
+      }
+      const number = cleanNumber(url.searchParams.get('number')) || state.number;
+      if (!number) {
+        json(res, 400, { error: 'Aucune session : indique le numéro.' });
+        return;
+      }
+      const sessionPath = path.join(ROOT, 'richstore', 'pairing', number);
+      if (!sessionStore.isLinked(sessionPath)) {
+        json(res, 409, { error: 'Session pas encore liée à WhatsApp.' });
+        return;
+      }
+      const value = sessionStore.snapshot(sessionPath, { save: false, throttle: false });
+      if (!value) {
+        json(res, 500, { error: 'Lecture de la session impossible.' });
+        return;
+      }
+      json(res, 200, { number, session: value });
       return;
     }
 
