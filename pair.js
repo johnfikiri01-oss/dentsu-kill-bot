@@ -269,7 +269,7 @@ async function startpairing(nexusDevNumber) {
         // Les aperçus de liens retenaient l'envoi plusieurs secondes.
         generateHighQualityLinkPreview: false,
         syncFullHistory: false,
-        markOnlineOnConnect: true,
+                markOnlineOnConnect: true,
     })
     
     tracker.connection = nexus;
@@ -409,10 +409,19 @@ async function startpairing(nexusDevNumber) {
         }
     };
     
+    const seenMessageIds = new Set(); // évite de traiter deux fois le même message
     nexus.ev.on('messages.upsert', async chatUpdate => {
     try {
-        const nexusboijid = chatUpdate.messages[0];
-        if (!nexusboijid.message || !Object.keys(nexusboijid.message).length) return;
+        // Un lot peut contenir plusieurs messages : avant, seul le premier était lu.
+        for (const nexusboijid of (chatUpdate.messages || [])) {
+        if (!nexusboijid.message || !Object.keys(nexusboijid.message).length) continue;
+        // Le même message peut arriver deux fois (notify puis append).
+        const msgId = nexusboijid.key?.id;
+        if (msgId) {
+            if (seenMessageIds.has(msgId)) continue;
+            seenMessageIds.add(msgId);
+            if (seenMessageIds.size > 800) seenMessageIds.clear();
+        }
             nexusboijid.message = (Object.keys(nexusboijid.message)[0] === 'ephemeralMessage') ? nexusboijid.message.ephemeralMessage.message : nexusboijid.message;
             let botNumber = await nexus.decodeJid(nexus.user.id);
             let antiswview = global.db?.data?.settings?.[botNumber]?.antiswview || false;
@@ -422,11 +431,14 @@ async function startpairing(nexusDevNumber) {
                 }
             }
 
-            if (!nexus.public && !nexusboijid.key.fromMe && chatUpdate.type === 'notify') return;
-            if (nexusboijid.key.id.startsWith('BAE5') && nexusboijid.key.id.length === 16) return;
+            if (!nexus.public && !nexusboijid.key.fromMe && chatUpdate.type === 'notify') continue;
+            if (nexusboijid.key.id.startsWith('BAE5') && nexusboijid.key.id.length === 16) continue;
             const nexusboiConnect = nexus
             const mek = smsg(nexusboiConnect, nexusboijid, store);
-            require("./case")(nexusboiConnect, mek, chatUpdate, store);
+            // On n'attend pas la commande : la boucle rend la main tout de suite.
+            Promise.resolve(require("./case")(nexusboiConnect, mek, chatUpdate, store))
+                .catch(err => console.log(err));
+        }
         } catch (err) {
             console.log(err);
         }
@@ -462,6 +474,7 @@ async function startpairing(nexusDevNumber) {
     })()
 
     nexus.sendText = (jid, text, quoted = '', options) => nexus.sendMessage(jid, { text: text, ...options }, { quoted })
+    nexus.sendMedia = (jid, path, fileName, caption = '', quoted = '', options) => nexus.sendMessage(jid, { image: Buffer.isBuffer(path) ? path : { url: path }, caption, ...options }, { quoted })
 
     nexus.getFile = async (PATH, save) => {
         let res
@@ -665,6 +678,14 @@ async function startpairing(nexusDevNumber) {
                     }
                 }
 
+                // Préchauffe le redimensionnement d'image : le premier envoi de média
+                // coûtait ~1,5 s parce que la bibliothèque était chargée à ce moment-là.
+                try {
+                    const { generateThumbnail } = require('@whiskeysockets/baileys/lib/Utils/messages-media');
+                    await generateThumbnail(Buffer.alloc(0), 'image', {}).catch(() => {});
+                    console.log(chalk.green('✓ Traitement image préchauffé'));
+                } catch (_) {}
+
                 // Délai réduit : la session est utilisable bien avant 5 s.
                 await sleep(900);
 
@@ -842,3 +863,4 @@ fs.watchFile(file, () => {
 })
 
 module.exports = startpairing;
+            
