@@ -1,4 +1,9 @@
-/**
+process.on('unhandledRejection', (reason) => {
+  console.log('[garde-fou] rejet non géré :', reason?.message  reason);
+});
+process.on('uncaughtException', (err) => {
+  console.log('[garde-fou] exception :', err?.message  err);
+});/**
  * Point d'entrée Render : sert la page de pairing ET connecte le bot WhatsApp.
  *
  * Pourquoi ce fichier : Render (plan gratuit) exige qu'un service web réponde
